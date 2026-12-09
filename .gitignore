@@ -1,0 +1,16 @@
+# secrets
+.env
+*.key
+
+# build / temp
+build/
+blender/
+dist/
+[Bb]in/
+[Oo]bj/
+*.log
+out/
+
+# external tools (re-clone separately)
+Hunyuan3D-2/
+TripoSR/
