@@ -30,8 +30,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
 
-from pixel_ops import (apply_palette, clean, hex_rgb, load_palette, median_cut, outline, selective_outline, shift,
-                       srgb_to_oklab)
+from pixel_ops import (apply_palette, clean, hex_rgb, load_palette, median_cut, oklab_to_srgb, outline,
+                       selective_outline, shift, srgb_to_oklab)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("dir", type=Path)
@@ -49,6 +49,12 @@ parser.add_argument("--saturation", type=float, default=1.0)
 parser.add_argument("--contrast", type=float, default=1.0)
 parser.add_argument("--sharpen", type=float, default=0.0, help="unsharp-mask strength after shrinking (e.g. 0.8): "
                                                                  "keeps small details such as the face apart")
+parser.add_argument("--sample", choices=["box", "crisp"], default="box",
+                    help="crisp picks the OKLab medoid opaque pixel per cell window so different materials do not blend")
+parser.add_argument("--alpha-cut", type=int, default=128, help="alpha threshold (0-255) for opaque cell coverage")
+parser.add_argument("--min-luma", type=float, default=0.0, help="lift dark interior pixels up to this luma before palette")
+parser.add_argument("--posterize", type=int, default=0, help="snap OKLab lightness into N stepped cel bands")
+parser.add_argument("--clean-passes", type=int, default=1, help="passes of isolated-pixel cleanup")
 parser.add_argument("--yaw", type=int, help="direction to use (default: the first one rendered)")
 parser.add_argument("--fit", nargs="+", help="frames (from --frames) that set the scale and position; anything "
                                              "of the other frames falling outside the cell is cut (default: all)")
@@ -111,13 +117,47 @@ def head_box(rgba):
     return xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
 
 
+def crisp_medoid_sample(padded_rgba, win, out_w, out_h, alpha_box, alpha_cut):
+    x0, y0, x1, y1 = win
+    step_x, step_y = (x1 - x0) / out_w, (y1 - y0) / out_h
+    H, W = padded_rgba.shape[:2]
+    out = np.zeros((out_h, out_w, 4), np.uint8)
+    mask = alpha_box >= alpha_cut
+    for ty in range(out_h):
+        sy0 = max(0, int(np.floor(y0 + ty * step_y)))
+        sy1 = min(H, max(sy0 + 1, int(np.ceil(y0 + (ty + 1) * step_y))))
+        for tx in range(out_w):
+            if not mask[ty, tx]:
+                continue
+            sx0 = max(0, int(np.floor(x0 + tx * step_x)))
+            sx1 = min(W, max(sx0 + 1, int(np.ceil(x0 + (tx + 1) * step_x))))
+            patch = padded_rgba[sy0:sy1, sx0:sx1]
+            op = patch[patch[..., 3] >= 128][:, :3]
+            if len(op) == 0:
+                op = patch.reshape(-1, 4)[:, :3]
+            lab = srgb_to_oklab(op.astype(np.float32))
+            diff = (lab - np.median(lab, axis=0)) * np.array([1.0, 1.5, 1.5], np.float32)
+            pick = op[(diff ** 2).sum(1).argmin()]
+            out[ty, tx] = (pick[0], pick[1], pick[2], 255)
+    return out
+
+
 # each cell is sampled with a 1px border (so outlines at the edge are computed right) and cropped afterwards
 big_w = big[0].width
 cells, masks, clipped, skins, heads = [], [], [], [], []
 for f, im in zip(args.frames, big):
     sx, sy = shifts.get(f, (0, 0))
+    if args.sample == "crisp":
+        src_rgb = im.convert("RGB")
+        for enhance, val in ((ImageEnhance.Brightness, args.brightness), (ImageEnhance.Contrast, args.contrast),
+                             (ImageEnhance.Color, args.saturation)):
+            if val != 1.0:
+                src_rgb = enhance(src_rgb).enhance(val)
+        im_use = Image.merge("RGBA", (*src_rgb.split(), im.getchannel("A")))
+    else:
+        im_use = im
     padded = Image.new("RGBA", (big_w * 3, im.height * 3))
-    padded.paste(im, (big_w, im.height))
+    padded.paste(im_use, (big_w, im.height))
     x0, y0 = big_w + box[0] - (ox + 1 + sx) / scale, im.height + box[1] - (oy + 1 + sy) / scale
     if args.face:  # skin mask sampled like the colours; head box mapped to cell pixels
         raw = np.asarray(im)
@@ -131,15 +171,35 @@ for f, im in zip(args.frames, big):
     small = padded.convert("RGBa").resize((cw + 2, ch + 2), Image.BOX, box=win).convert("RGBA")
     if args.face:
         skins.append(np.asarray(pk.resize((cw + 2, ch + 2), Image.BOX, box=win))[..., 0] >= 128)
-    rgb = small.convert("RGB")
-    for enhance, f in ((ImageEnhance.Brightness, args.brightness), (ImageEnhance.Contrast, args.contrast),
-                       (ImageEnhance.Color, args.saturation)):
-        rgb = enhance(rgb).enhance(f)
-    if args.sharpen:
-        rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1, percent=int(100 * args.sharpen), threshold=0))
-    small = Image.merge("RGBA", (*rgb.split(), small.getchannel("A")))
-    cell = np.asarray(small).copy()
-    mask = cell[..., 3] >= 128
+    if args.sample == "crisp":
+        cell = crisp_medoid_sample(np.asarray(padded), win, cw + 2, ch + 2, np.asarray(small.getchannel("A")), args.alpha_cut)
+        m_op = cell[..., 3] >= 128
+        if args.min_luma > 0 and m_op.any():
+            rgb_f = cell[m_op][:, :3].astype(np.float32)
+            lum = rgb_f @ np.array([0.299, 0.587, 0.114], np.float32)
+            dark = lum < args.min_luma
+            if dark.any():
+                gain = (args.min_luma / np.maximum(lum[dark], 8.0))[:, None]
+                rgb_f[dark] = np.clip(rgb_f[dark] * gain + 4.0, 0, 255)
+                cell[m_op, :3] = rgb_f.astype(np.uint8)
+        if args.posterize > 1 and m_op.any():
+            lab = srgb_to_oklab(cell[m_op][:, :3].astype(np.float32))
+            l_min, l_max = float(lab[:, 0].min()), float(lab[:, 0].max())
+            if l_max > l_min + 1e-3:
+                levels = np.linspace(l_min, l_max, args.posterize)
+                lab[:, 0] = levels[np.abs(lab[:, 0:1] - levels[None, :]).argmin(1)]
+                cell[m_op, :3] = oklab_to_srgb(lab).astype(np.uint8)
+        mask = cell[..., 3] >= 128
+    else:
+        rgb = small.convert("RGB")
+        for enhance, val in ((ImageEnhance.Brightness, args.brightness), (ImageEnhance.Contrast, args.contrast),
+                             (ImageEnhance.Color, args.saturation)):
+            rgb = enhance(rgb).enhance(val)
+        if args.sharpen:
+            rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1, percent=int(100 * args.sharpen), threshold=0))
+        small = Image.merge("RGBA", (*rgb.split(), small.getchannel("A")))
+        cell = np.asarray(small).copy()
+        mask = cell[..., 3] >= args.alpha_cut
     clipped.append(bool(mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any()))
     cells.append(cell)
     masks.append(mask)
@@ -216,9 +276,10 @@ sheet = Image.new("RGBA", (cw * args.cols, ch * rows), (0, 0, 0, 0))
 rects, rings = {}, []
 for k, (cell, mask) in enumerate(zip(cells, masks)):
     apply_palette(cell, mask, palette)
-    cell[..., :3] = clean(cell[..., :3], mask)
-    if args.despeckle:
-        cell[:] = despeckle(cell, mask, args.despeckle)
+    for _ in range(max(1, args.clean_passes)):
+        cell[..., :3] = clean(cell[..., :3], mask)
+        if args.despeckle:
+            cell[:] = despeckle(cell, mask, args.despeckle)
     if args.lift_dark:
         lift_dark(cell, mask, args.lift_dark)
     if args.face:

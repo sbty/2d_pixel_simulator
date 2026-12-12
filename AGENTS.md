@@ -21,10 +21,11 @@
 | `tools/hunyuan_shape.py` | Hunyuan3D-2miniで色なし形状メッシュを生成 |
 | `tools/inspect_mesh.py` | メッシュ統計と正面・側面プレビュー画像を出す |
 | `tools/make_dwarf.py` | 基本図形のTポーズ検証用ドワーフを生成 |
-| `tools/rig_animate.py` | 人型メッシュの自動リグと、待機・歩き・ジャンプ・振り等のアクション生成 |
+| `tools/rig_animate.py` | 人型メッシュの自動リグ（`--cape` で3関節マント付与可）と、待機・歩き・ジャンプ・振り等のアクション生成 |
 | `tools/render_sprites.py` | メッシュ／リグ済み `.blend` を複数方向の低解像度スプライトとしてレンダリング |
 | `tools/pixelize.py` | レンダリング結果を減色・輪郭処理してスプライトシート化 |
-| `tools/game_sheet.py` | 選んだコマを小さい固定セルへ詰めるゲーム用シート生成 |
+| `tools/game_sheet.py` | 選んだコマを小さい固定セルへ詰めるゲーム用シート生成（`--sample crisp` でMedoidシャープ縮小可） |
+| `tools/player_beige.hex` | ゲーム用主人公シート `player.png` 用の11色固定パレット（濃紺紫輪郭 `#1d1628` と合わせて計12色） |
 | `tools/draw_effects.py` | 弾・エフェクトを3Dを使わず直接ドット絵で描く |
 | `tools/draw_terrain.py` | 地形タイル・液体アニメーション・地形破片を手続き生成 |
 | `tools/pixel_ops.py` | `pixelize.py` と `game_sheet.py` が共有するパレット・整理・輪郭処理。単体CLIではない |
@@ -83,12 +84,14 @@ TripoSR/.venv/Scripts/python tools/pixelize.py out/sprites/hy_chair --colors 12
 ./blender/blender.exe -b out/rigs/dwarf.blend -P tools/render_sprites.py -- --out out/sprites/dwarf --vcol-gamma 1.0
 ```
 
-ゲーム用プレイヤーシートの現行手順は次の形。コマ順を変える場合はゲーム側も合わせて直すこと。
+ゲーム用プレイヤーシート（`player.png`、2頭身・ベージュマント＋攻撃4コマ込み計12コマ）と近接ゴブリン（`goblin_melee.png`）の現行手順は次の形。コマ順を変える場合はゲーム側も合わせて直すこと。
 
 ```bash
-./blender/blender.exe -b --factory-startup -P tools/rig_animate.py -- MESH --rot=-90,0,-90 --pickaxe R --prop-scale 0.8 --out out/rigs/game_player.blend
-./blender/blender.exe -b out/rigs/game_player.blend -P tools/render_sprites.py -- --out out/sprites/game_player --yaws 90 --elev 0 --size 128 --clips idle walk air_up air_down hurt
-TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_player --frames idle:0 walk:0 walk:2 walk:4 walk:6 air_up:0 air_down:0 hurt:0 --fit idle:0 walk:0 walk:2 walk:4 walk:6 --cell 16x24 --cols 4 --out out/game/player.png --brightness 1.5 --saturation 1.3 --contrast 1.2 --colors 22 --sharpen 0.4 --despeckle 0.1 --lift-dark 70
+./blender/blender.exe -b --factory-startup -P tools/rig_animate.py -- out/triposr/game_dwarf_chibi/0/mesh.glb --rot=-90,0,-90 --pickaxe R --prop-scale 1.0 --cape --cape-color "#5f5b4d" --collar-color "#504c40" --out out/rigs/game_player.blend
+./blender/blender.exe -b out/rigs/game_player.blend -P tools/render_sprites.py -- --out out/sprites/game_player --yaws 80 --elev 0 --size 128 --clips idle walk air_up air_down hurt swing
+TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_player --yaw 80 --frames idle:0 walk:0 walk:2 walk:4 walk:6 air_up:0 air_down:0 hurt:0 swing:1 swing:3 swing:4 swing:6 --fit idle:0 walk:0 walk:2 walk:4 walk:6 --shift air_down:0=1,0 swing:3=-1,0 swing:4=-1,0 --cell 16x24 --cols 4 --sample crisp --alpha-cut 112 --min-luma 38 --palette tools/player_beige.hex --outline dark --outline-color "#1d1628" --brightness 1.5 --saturation 1.15 --contrast 1.25 --clean-passes 2 --despeckle 0.07 --out out/game/player.png
+
+TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_goblin_melee --frames idle:0 walk:0 walk:2 walk:4 walk:6 attack:2 attack:5 die:0 --fit idle:0 walk:0 walk:2 walk:4 walk:6 --cell 16x20 --cols 4 --sample crisp --alpha-cut 118 --posterize 3 --colors 6 --face --skin "#242a1a,#364024,#4e5c31,#68783f,#84964f" --outline dark --outline-color "#1d1628" --brightness 1.5 --saturation 1.25 --contrast 1.25 --max-luma 185 --clean-passes 2 --despeckle 0.08 --out out/game/goblin_melee.png
 ```
 
 弾・エフェクトと地形は直接描く。
@@ -102,7 +105,7 @@ TripoSR/.venv/Scripts/python tools/draw_terrain.py --out out/game
 
 - TripoSR出力はZ-upで正面がずれている。`rig_animate.py` / `render_sprites.py` では `--rot=-90,0,-90` を付ける。負の値は `--rot -90,0,-90` ではなく `=` でつなぐ。
 - `rig_animate.py` の入力は、回転補正後に「TポーズまたはAポーズ・正面-Y・直立」であること。腕が体にぴったり付いた画像は腕を検出できない。生成時は `A-pose, arms spread out away from the body` を入れる。
-- 武器は入力画像に描かせない。3D化で腕と融合してリグが崩れるため、`--club`、`--pickaxe`、`--stone` で別パーツとして付ける。右向きで手前に見える手は `R`。
+- 武器やマントは入力画像に描かせない。3D化で腕・脚と融合してリグが崩れるため、武器は `--club`、`--pickaxe`、`--stone`、マントは `--cape`（`--cape-color`、`--collar-color`）で別パーツとして付ける。右向きで手前に見える手は `R`。
 - `--club` は素手の `swing` を `attack` に置き換え、`--stone` は `throw` に置き換える。`--pickaxe` は持たせるだけで `swing` が残る。
 - TripoSR由来の頂点カラーは `--vcol-gamma 2.2` が既定。仕様準拠のglTFや `make_dwarf.py` の色は `--vcol-gamma 1.0`。
 - 横スクロール用の向きは `--yaws 90` が右向き、`--yaws 270` が左向き。反対向きはゲーム側で左右反転する。なお `README.md` の横スクロール例には `--yaws 270` のまま「右向きのみ」と読める箇所があり、本文の説明と食い違う。使う前にプレビューで向きを確認すること（要確認）。
@@ -121,9 +124,10 @@ TripoSR/.venv/Scripts/python tools/draw_terrain.py --out out/game
 ### ゲーム用シート
 
 - 出力先は `out/game/`。決定版だけをゲーム側 `src/assets/game/` へコピーする。
-- プレイヤーシートは16×24セル、4列。現行コマ順は `0 待機、1〜4 歩き、5 上昇、6 落下、7 被弾`。攻撃コマを追加する場合は既存コマを動かさず末尾へ足し、ゲーム側 `src/render.ts` の `playerFrame` と `AGENTS.md` も更新する。
+- プレイヤーシート `player.png` は16×24セル、4列×3行（64×72px、足裏22行目）。現行コマ順は `0 待機、1〜4 歩き、5 上昇、6 落下、7 被弾、8〜11 攻撃`（`swing:1, 3, 4, 6`）。コマ順を変える場合はゲーム側 `src/render.ts` の `playerFrame` と両 `AGENTS.md` も同時更新する。
+- 近接ゴブリンシート `goblin_melee.png` は16×20セル、4列×2行（64×40px、足裏18行目）。現行コマ順は `0 待機、1〜4 歩き、5〜6 攻撃、7 被弾（die:0）`。
 - `game_sheet.py` は `--frames` の順に左上から並べ、同じ名前の `.json` にコマ名と矩形を書く。`--fit` のコマで大きさと位置を決めるため、`--fit` を変えると既存コマの縮尺や足元位置まで変わる可能性がある。変更前後で比較すること。
-- 16px級では元の色が暗いと潰れる。`--brightness` などで明るくしてから減色し、輪郭は素材ごとに `selective` / `dark` 等を使い分ける。既定の輪郭は、隣の色を暗く青紫寄りにした色付き輪郭（`--outline selective`）。
+- 16px級キャラでは異素材平均縮小によるにじみを避けるため `--sample crisp`（アルファは面積平均、色はOKLab Medoid）と限定パレット（12〜18色程度）＋濃紺紫輪郭（`--outline dark --outline-color "#1d1628"`）または引き締めた色付き輪郭（`--outline selective`）を使う。省略時は従来互換（`--sample box`、`--outline selective`）。
 - 地形タイルは各16×16、シートは8×8タイル。並びは `0-15 中央、16-23 上端、24-31 下端、32-39 左端、40-47 右端、48-55 外角、56-59 内角、60-63 破損面`。空気側は透明で、輪郭はタイル境界で2px内側に揃う。
 - エフェクトや弾のシートも、セルサイズとコマ順を変えたらゲーム側の対応表を同時に直す。サイズ・コマ数・並び・`.json` 形式は、理由なく変えない。
 
@@ -131,7 +135,7 @@ TripoSR/.venv/Scripts/python tools/draw_terrain.py --out out/game
 
 - 生成したら、プレビュー画像を等倍（ゲームと同じ）と4倍の両方で目視確認してから渡す。等倍で読めなければ不合格。
 - 暗い背景（`#0b0a10` 前後）の上で確認する。地形は `terrain_preview.png` で、タイル格子が見えないか、つながりが自然かを見る。
-- キャラはシルエットの読みやすさを最優先し、顔・道具が判別できるか確認する。輪郭は黒ベタの全周線ではなく色付き輪郭を基本とし、半透明はエフェクト・液体・煙・グローに限る。
+- キャラはシルエットと色面の読みやすさを最優先し、頭・顔/髭・マント・道具が等倍で判別できるか確認する。色数は12〜18色程度の階段陰影とし、輪郭は黒ベタ（`#000000`）ではなく暗い背景で埋もれない濃紺紫（`#1d1628` 前後）または色付き輪郭とする。半透明はエフェクト・液体・煙・グローに限る。
 - 確認できなかった生成物を完成扱いにしない。未確認事項は報告に明記する。
 
 ## ライセンス注意
