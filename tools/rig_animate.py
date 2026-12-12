@@ -35,7 +35,17 @@ parser.add_argument("--stone", choices=["L", "R"],
                     help="give that hand a stone and replace the swing with an overhand throw (\"throw\")")
 parser.add_argument("--no-balance", dest="balance", action="store_false",
                     help="keep the mesh's own forward/back lean (default: shear it so the body sits over the feet)")
+parser.add_argument("--cape", action="store_true",
+                    help="attach an articulated 3-bone cloak + shoulder mantle that billows when falling")
+parser.add_argument("--cape-color", default="#b09b7c", help="base sRGB hex color for --cape cloth")
+parser.add_argument("--collar-color", default="#917e63", help="base sRGB hex color for --cape shoulder mantle")
 args = parser.parse_args(argv)
+
+
+def srgb_hex_to_linear(h):
+    h = h.lstrip("#")
+    vals = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    return tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in vals)
 
 # ---------------------------------------------------------------- import, upright, height 1, feet on z=0
 for o in list(bpy.data.objects):
@@ -132,9 +142,10 @@ for a in np.arange(0.03, 0.6, 0.01):
         crotch_z = a + 0.01  # legs are still apart at this height
     elif crotch_z:
         break
-if not 0.1 < crotch_z < 0.5:
+min_crotch = 0.14 if args.cape else 0.1
+if not min_crotch < crotch_z < (0.45 if args.cape else 0.5):
     print(f"crotch not found ({crotch_z:.2f}), using proportion")
-    crotch_z = 0.3
+    crotch_z = 0.22 if args.cape else 0.3
 hip_z = crotch_z + 0.04
 legs = z < crotch_z * 0.6
 leg_l = float(np.median(x[legs & (x > 0)]))
@@ -143,7 +154,7 @@ leg_y = float(np.median(y[legs]))
 
 # A-pose: on the front silhouette, an opening (erode + dilate) wipes out limbs thinner than the kernel but keeps
 # the torso; what it removed above the hips on each side is the arm, even where the arm touches the body
-CELL, KR = 0.01, 9  # grid cell, opening radius in cells (removes parts up to ~0.19 wide; dwarf arms are thick)
+CELL, KR = 0.01, (11 if args.cape else 9)  # grid cell, opening radius in cells (11 removes thick chibi bracers, 9 default)
 gx = np.arange(-0.7, 0.7 + CELL / 2, CELL)
 gz = np.arange(0, 1 + CELL / 2, CELL)
 occ = np.histogram2d(x, z, (gx, gz))[0] > 0
@@ -160,7 +171,7 @@ occ = box(box(occ, 1) > 0, 1) == 9  # close pinholes between samples
 torso_mask = box(box(occ, KR) == (2 * KR + 1) ** 2, KR) > 0
 soft_torso = box(torso_mask, 2) / 25.0
 cx, cz = (gx[:-1] + gx[1:]) / 2, (gz[:-1] + gz[1:]) / 2
-loose = occ & ~torso_mask & (cz[None, :] > hip_z)
+loose = occ & ~torso_mask & (cz[None, :] > (0.16 if args.cape else hip_z))
 
 
 def components(m):
@@ -185,7 +196,9 @@ def components(m):
 
 
 ARM = {}
-comps = [c for c in components(loose) if len(c) >= 30]
+min_cells = 14 if args.cape else 30
+min_arm_len = 0.10 if args.cape else 0.15
+comps = [c for c in components(loose) if len(c) >= min_cells]
 for side, s in (("L", 1), ("R", -1)):
     fits = []
     for c in comps:
@@ -207,7 +220,19 @@ for side, s in (("L", 1), ("R", -1)):
     sel = (np.abs(x - start[0]) < 0.2) & (np.abs(z - (start[1] + end[1]) / 2) < 0.3) & (s * x > 0)
     ARM[side] = dict(start=start, end=end, d=d, r=float(np.percentile(perp, 90)) + CELL / 2,
                      length=float(t.max() - t.min()), y=float(np.median(y[sel])) if sel.any() else 0.0)
-apose = len(ARM) == 2 and all(ARM[s]["length"] >= 0.15 for s in "LR")
+if args.cape and len(ARM) == 1:
+    found_side = next(iter(ARM))
+    miss_side = "R" if found_side == "L" else "L"
+    fa = ARM[found_side]
+    if fa["length"] >= min_arm_len and fa["d"][1] < -0.26:
+        ARM[miss_side] = dict(
+            start=np.array([-fa["start"][0], fa["start"][1]]),
+            end=np.array([-fa["end"][0], fa["end"][1]]),
+            d=np.array([-fa["d"][0], fa["d"][1]]),
+            r=fa["r"], length=fa["length"], y=fa["y"],
+        )
+        print(f"mirrored {found_side} A-pose arm to {miss_side}")
+apose = len(ARM) == 2 and all(ARM[s]["length"] >= min_arm_len for s in "LR")
 if ARM:
     print("arm fit: " + " ".join(f"{k} len={a['length']:.2f} d={np.round(a['d'], 2)}" for k, a in ARM.items()))
 # hanging 15+ degrees below horizontal; flatter arms go through the T-pose path below
@@ -235,6 +260,15 @@ body_y = float(np.median(y[band]))
 print(f"landmarks: {'A' if apose else 'T'}-pose arm_z={arm_z:.3f} crotch_z={crotch_z:.3f} "
       f"legs_x=({leg_r:.3f},{leg_l:.3f}) arms: " + " ".join(
           f"{s} {np.round(ARM[s]['start'], 3)}->{np.round(ARM[s]['end'], 3)}" for s in "LR"))
+
+torso_pts = (z > hip_z) & (z < neck_z) & (np.abs(x) < 0.24)
+back_y = float(np.percentile(y[torso_pts], 95)) if torso_pts.any() else body_y + 0.12
+front_y = float(np.percentile(y[torso_pts], 12)) if torso_pts.any() else body_y - 0.12
+sh_pts = (z > chest_z) & (z < neck_z + 0.03)
+sh_half_w = float(np.clip(np.percentile(np.abs(x[sh_pts]), 86) if sh_pts.any() else 0.18, 0.14, 0.26))
+cape_top_z = min(neck_z - 0.01, 0.72)
+cape_bot_z = 0.13
+cape_len = max(0.22, cape_top_z - cape_bot_z)
 
 # ---------------------------------------------------------------- armature
 arm_data = bpy.data.armatures.new("rig")
@@ -272,6 +306,15 @@ for side, lx in (("L", leg_l), ("R", leg_r)):
     bone(f"thigh.{side}", (lx, leg_y, hip_z), (lx, leg_y, knee), "hips")
     bone(f"shin.{side}", (lx, leg_y, knee), (lx, leg_y, 0.05), f"thigh.{side}")
     bone(f"foot.{side}", (lx, leg_y, 0.05), (lx, leg_y - 0.08, 0.015), f"shin.{side}")
+if args.cape:
+    c_y0 = back_y + 0.008
+    p0 = (0.0, c_y0, cape_top_z)
+    p1 = (0.0, c_y0 + 0.015, cape_top_z - cape_len * 0.32)
+    p2 = (0.0, c_y0 + 0.030, cape_top_z - cape_len * 0.66)
+    p3 = (0.0, c_y0 + 0.045, cape_bot_z)
+    bone("cape_1", p0, p1, "chest")
+    bone("cape_2", p1, p2, "cape_1")
+    bone("cape_3", p2, p3, "cape_2")
 bpy.ops.object.mode_set(mode="OBJECT")
 
 # ---------------------------------------------------------------- skinning
@@ -340,6 +383,9 @@ def distance_weights():
     body.parent = rig
 
 
+if args.cape:
+    for n in ("cape_1", "cape_2", "cape_3"):
+        arm_data.bones[n].use_deform = False
 if args.weights in ("auto", "heat"):
     for o in bpy.data.objects:
         o.select_set(o in (body, rig))
@@ -352,6 +398,9 @@ if args.weights in ("auto", "heat"):
         distance_weights()
 else:
     distance_weights()
+if args.cape:
+    for n in ("cape_1", "cape_2", "cape_3"):
+        arm_data.bones[n].use_deform = True
 
 # ---------------------------------------------------------------- posing helpers
 REST = {b.name: (b.matrix_local.to_3x3(), (b.tail_local - b.head_local).normalized()) for b in arm_data.bones}
@@ -382,6 +431,17 @@ def arm_dir(side, fwd, out=12.0):
     """hanging down, swung forward by fwd degrees and spread outward by out degrees."""
     s = 1 if side == "L" else -1
     return Vector((s * math.sin(rad(out)), -math.sin(rad(fwd)) * math.cos(rad(out)), -math.cos(rad(fwd)) * math.cos(rad(out))))
+
+
+def cape_aim(d1, d2, d3, side_deg=0.0):
+    if not args.cape:
+        return {}
+    out = {}
+    for name, deg, k in (("cape_1", d1, 0.4), ("cape_2", d2, 0.75), ("cape_3", d3, 1.0)):
+        sx = -math.sin(rad(side_deg * k))
+        cx_ = math.cos(rad(side_deg * k))
+        out[name] = Vector((sx, math.sin(rad(deg)) * cx_, -math.cos(rad(deg)) * cx_))
+    return out
 
 
 def crouch_drop(thigh_deg, shin_deg):
@@ -452,7 +512,12 @@ def idle(n=8, step=3):
     new_action("idle", n, step, True)
     for i in range(n):
         b = math.sin(2 * math.pi * i / n)
-        key(i * step, aim=arms(4 + 3 * b, 4 + 3 * b, out=12 + 2 * b),
+        if args.cape:
+            aim = {**arms(10 + 3 * b, 24 + 3 * b, out=10 + 2 * b, bend=28),
+                   **cape_aim(8 + 2 * b, 12 + 3 * b, 15 + 3 * b, side_deg=6)}
+        else:
+            aim = arms(4 + 3 * b, 4 + 3 * b, out=12 + 2 * b)
+        key(i * step, aim=aim,
             rot={"chest": lean(-1.5 * b)}, loc={"hips": (0, 0, -0.006 * (1 - b) / 2)})
 
 
@@ -463,8 +528,14 @@ def walk(n=8, step=3):
         swing = 34 * math.sin(p)
         bend_l = 50 * max(0.0, math.cos(p))   # knee bends while the leg travels forward
         bend_r = 50 * max(0.0, -math.cos(p))
-        aim = {**arms(-22 * math.sin(p), 22 * math.sin(p)),
-               **legs_pose(swing, swing - bend_l, -swing, -swing - bend_r)}
+        if args.cape:
+            wave = math.sin(2 * p - 0.7)
+            c_aim = cape_aim(15 + 4 * wave, 22 + 5 * math.sin(2 * p - 1.3), 28 + 6 * math.sin(2 * p - 1.9), side_deg=10)
+            arm_p = arms(-20 * math.sin(p), 24 + 18 * math.sin(p), bend=26)
+        else:
+            c_aim = {}
+            arm_p = arms(-22 * math.sin(p), 22 * math.sin(p))
+        aim = {**arm_p, **legs_pose(swing, swing - bend_l, -swing, -swing - bend_r), **c_aim}
         drop = 0.02 * (1 - abs(math.cos(p)))  # lowest when both feet are down
         key(i * step, aim=aim, rot={"hips": twist(6 * math.sin(p)), "chest": twist(-8 * math.sin(p))},
             loc={"hips": (0, 0, -drop)})
@@ -473,26 +544,52 @@ def walk(n=8, step=3):
 def jump(step=3):
     # (thigh, shin, hips extra drop, root height, chest lean, arm swing)
     poses = [
-        (0, 0, 0, 0, 0, 5),
-        (40, -30, 0, 0, 15, -35),
-        (55, -45, 0, 0, 22, -50),
-        (-5, -5, 0, 0.06, -5, 150),
-        (35, -40, 0, 0.20, 0, 120),
-        (40, -45, 0, 0.26, 5, 100),
-        (10, 0, 0, 0.18, 5, 80),
-        (40, -30, 0, 0, 18, 30),
-        (15, -10, 0, 0, 6, 10),
-        (0, 0, 0, 0, 0, 5),
+        (0, 0, 0, 0, 0, 5, (12, 18, 24)),
+        (40, -30, 0, 0, 15, -35, (24, 34, 46)),
+        (55, -45, 0, 0, 22, -50, (32, 46, 60)),
+        (-5, -5, 0, 0.06, -5, 150, (22, 30, 38)),
+        (35, -40, 0, 0.20, 0, 120, (28, 40, 52)),
+        (40, -45, 0, 0.26, 5, 100, (48, 68, 86)),
+        (10, 0, 0, 0.18, 5, 80, (82, 106, 124)),
+        (40, -30, 0, 0, 18, 30, (44, 60, 76)),
+        (15, -10, 0, 0, 6, 10, (24, 32, 42)),
+        (0, 0, 0, 0, 0, 5, (12, 18, 24)),
     ]
     new_action("jump", len(poses), step, False)
-    for i, (th, sh, extra, up, ln, arm) in enumerate(poses):
+    for i, (th, sh, extra, up, ln, arm, cp) in enumerate(poses):
         on_ground = up == 0
         drop = (crouch_drop(th, sh) if on_ground else 0) + extra
-        key(i * step, aim={**arms(arm, arm, out=20), **legs_pose(th, sh, th, sh)},
+        key(i * step, aim={**arms(arm, arm, out=20), **legs_pose(th, sh, th, sh), **cape_aim(*cp, side_deg=14)},
             rot={"chest": lean(ln)}, loc={"root": (0, 0, up), "hips": (0, 0, -drop)})
 
 
 def swing(step=2):
+    if args.cape:
+        poses = [
+            (0, 0, arms(14, 22, out=10, bend=24), (10, 15, 20)),
+            (-10, -8, {"upper_arm.R": arm_dir("R", 112, 5), "forearm.R": arm_dir("R", 138, 4),
+                       "upper_arm.L": arm_dir("L", 85, 14), "forearm.L": arm_dir("L", 115, 10)}, (14, 22, 30)),
+            (-14, -10, {"upper_arm.R": arm_dir("R", 122, 5), "forearm.R": arm_dir("R", 148, 4),
+                        "upper_arm.L": arm_dir("L", 95, 14), "forearm.L": arm_dir("L", 125, 10)}, (16, 24, 32)),
+            (10, 10, {"upper_arm.R": arm_dir("R", 74, 4), "forearm.R": arm_dir("R", 58, 3),
+                      "upper_arm.L": arm_dir("L", 56, 14), "forearm.L": arm_dir("L", 52, 10)}, (32, 46, 60)),
+            (18, 20, {"upper_arm.R": arm_dir("R", 38, 4), "forearm.R": arm_dir("R", 6, 3),
+                      "upper_arm.L": arm_dir("L", 28, 14), "forearm.L": arm_dir("L", 12, 10)}, (46, 64, 80)),
+            (18, 20, {"upper_arm.R": arm_dir("R", 28, 4), "forearm.R": arm_dir("R", -4, 3),
+                      "upper_arm.L": arm_dir("L", 20, 14), "forearm.L": arm_dir("L", 6, 10)}, (40, 56, 70)),
+            (8, 8, {"upper_arm.R": arm_dir("R", 26, 7), "forearm.R": arm_dir("R", 36, 5),
+                    "upper_arm.L": arm_dir("L", 18, 14), "forearm.L": arm_dir("L", 32, 12)}, (22, 32, 42)),
+            (0, 0, arms(14, 22, out=10, bend=24), (10, 15, 20)),
+        ]
+        new_action("swing", len(poses), step, False)
+        stance = legs_pose(16, 6, -10, -10)
+        drop = max(crouch_drop(16, 6), crouch_drop(10, 10))
+        for i, (tw, ln, arm_aim, cp) in enumerate(poses):
+            extra = 0.015 * ln / 22
+            key(i * step, aim={**arm_aim, **stance, **cape_aim(*cp, side_deg=12)},
+                rot={"spine": twist(tw * 0.4), "chest": twist(tw * 0.6) @ lean(ln)},
+                loc={"hips": (0, 0, -drop - extra)})
+        return
     # overhead two-handed chop with empty hands: (chest twist, chest lean, R upper/fore arm, L upper/fore arm)
     up_back = Vector((-0.25, 0.45, 0.85))
     poses = [
@@ -568,18 +665,119 @@ def add_pickaxe(side, length=0.42):
     """a pickaxe held near the end of the handle, pointing up and forward, with the iron head across the top."""
     import bmesh
     bm = bmesh.new()
-    bmesh.ops.create_cone(bm, cap_ends=True, segments=6, radius1=0.014, radius2=0.014, depth=length,
+    r_shaft = 0.022 if args.cape else 0.014
+    bmesh.ops.create_cone(bm, cap_ends=True, segments=6, radius1=r_shaft, radius2=r_shaft, depth=length,
                           matrix=Matrix.Translation((0, 0, length / 2)))
     n = len(bm.faces)
     for s in (1, -1):  # two tapered prongs, front one a little longer, curving down at the tips
-        tip = 0.17 if s == 1 else 0.13
-        bmesh.ops.create_cone(bm, cap_ends=True, segments=6, radius1=0.026, radius2=0.006, depth=tip,
+        tip = (0.20 if s == 1 else 0.15) if args.cape else (0.17 if s == 1 else 0.13)
+        r1 = 0.040 if args.cape else 0.026
+        r2 = 0.012 if args.cape else 0.006
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=6, radius1=r1, radius2=r2, depth=tip,
                               matrix=Matrix.Translation((0, s * tip / 2, length - 0.03))
                               @ Matrix.Rotation(rad(-102 * s), 4, "X"))
     for fc in list(bm.faces)[n:]:
         fc.material_index = 1
-    pick = prop_object("pickaxe", bm, [material("pick_wood", (0.34, 0.18, 0.07)), material("pick_iron", (0.45, 0.47, 0.52))])
-    hold(pick, side, 65, back=0.04)
+    wood_c = (0.48, 0.26, 0.11) if args.cape else (0.34, 0.18, 0.07)
+    iron_c = (0.62, 0.78, 0.98) if args.cape else (0.45, 0.47, 0.52)
+    pick = prop_object("pickaxe", bm, [material("pick_wood", wood_c), material("pick_iron", iron_c)])
+    hold(pick, side, 26 if args.cape else 65, back=0.04)
+
+
+def add_cape_mesh():
+    """build an articulated 3D traveler cloak + shoulder mantle weighted to chest and cape_1..3."""
+    import bmesh
+    nu, nv = 15, 19
+    bm = bmesh.new()
+    c_y0 = back_y + 0.008
+    grid_outer, grid_inner, v_weights = [], [], []
+
+    def seg_weights(v_frac):
+        if v_frac < 0.08:
+            t = v_frac / 0.08
+            return {"chest": 1.0 - 0.7 * t, "cape_1": 0.7 * t}
+        if v_frac < 0.36:
+            s = smoothstep(0.4, 1.0, (v_frac - 0.08) / 0.28)
+            return {"cape_1": 1.0 - 0.5 * s, "cape_2": 0.5 * s}
+        if v_frac < 0.68:
+            t = (v_frac - 0.36) / 0.32
+            w1 = 0.5 * (1.0 - smoothstep(0.0, 0.4, t))
+            w3 = 0.5 * smoothstep(0.55, 1.0, t)
+            return {"cape_1": w1, "cape_2": 1.0 - w1 - w3, "cape_3": w3}
+        w2 = 0.5 * (1.0 - smoothstep(0.0, 0.45, (v_frac - 0.68) / 0.32))
+        return {"cape_2": w2, "cape_3": 1.0 - w2}
+
+    for j in range(nv):
+        vf = j / (nv - 1)
+        zc = cape_top_z - cape_len * vf
+        base_y = c_y0 + 0.045 * vf
+        half_w = sh_half_w * (0.96 + 0.38 * vf)
+        wrap = 0.095 * (1.0 - 0.3 * vf)
+        thick = 0.044 + 0.010 * vf
+        row_o, row_i = [], []
+        w_dict = seg_weights(vf)
+        for i in range(nu):
+            uf = (i / (nu - 1)) * 2.0 - 1.0
+            xc = uf * half_w
+            pleat = 0.018 * vf * math.cos(uf * math.pi * 2.5)
+            arch = -wrap * (uf ** 2)
+            z_hem = zc - 0.022 * vf * (1.0 - uf ** 2)
+            row_o.append(bm.verts.new((xc, base_y + arch + pleat + thick * 0.5, z_hem)))
+            row_i.append(bm.verts.new((xc, base_y + arch + pleat - thick * 0.5, z_hem)))
+            v_weights.extend((w_dict, w_dict))
+        grid_outer.append(row_o)
+        grid_inner.append(row_i)
+
+    for j in range(nv - 1):
+        for i in range(nu - 1):
+            bm.faces.new((grid_outer[j][i], grid_outer[j + 1][i], grid_outer[j + 1][i + 1], grid_outer[j][i + 1])).material_index = 0
+            bm.faces.new((grid_inner[j][i], grid_inner[j][i + 1], grid_inner[j + 1][i + 1], grid_inner[j + 1][i])).material_index = 0
+    for i in range(nu - 1):
+        bm.faces.new((grid_outer[0][i], grid_outer[0][i + 1], grid_inner[0][i + 1], grid_inner[0][i])).material_index = 1
+        bm.faces.new((grid_inner[-1][i], grid_inner[-1][i + 1], grid_outer[-1][i + 1], grid_outer[-1][i])).material_index = 0
+    for j in range(nv - 1):
+        bm.faces.new((grid_inner[j][0], grid_outer[j][0], grid_outer[j + 1][0], grid_inner[j + 1][0])).material_index = 0
+        bm.faces.new((grid_outer[j][-1], grid_inner[j][-1], grid_inner[j + 1][-1], grid_outer[j + 1][-1])).material_index = 0
+
+    n_ring = 16
+    mid_y = (back_y + front_y) * 0.5
+    rad_y = max(0.075, (back_y - front_y) * 0.48)
+    ring_top_o, ring_top_i, ring_bot_o, ring_bot_i = [], [], [], []
+    for k in range(n_ring):
+        ang = (-0.82 + 1.64 * k / (n_ring - 1)) * math.pi
+        sx = math.sin(ang) * (sh_half_w * 1.04)
+        sy = mid_y + math.cos(ang) * rad_y
+        nx_out, ny_out = math.sin(ang) * 0.026, math.cos(ang) * 0.026
+        z_hi = cape_top_z + 0.024 - 0.015 * (1.0 - math.cos(ang))
+        z_lo = cape_top_z - 0.055 - 0.025 * abs(math.sin(ang))
+        ring_top_o.append(bm.verts.new((sx + nx_out, sy + ny_out, z_hi)))
+        ring_top_i.append(bm.verts.new((sx, sy, z_hi)))
+        ring_bot_o.append(bm.verts.new((sx * 1.05 + nx_out, sy + ny_out, z_lo)))
+        ring_bot_i.append(bm.verts.new((sx * 1.02, sy, z_lo)))
+        v_weights.extend(({"chest": 0.85, "cape_1": 0.15},) * 4)
+
+    for k in range(n_ring - 1):
+        for quad in (
+            (ring_top_o[k], ring_bot_o[k], ring_bot_o[k + 1], ring_top_o[k + 1]),
+            (ring_top_i[k], ring_top_i[k + 1], ring_bot_i[k + 1], ring_bot_i[k]),
+            (ring_top_i[k], ring_top_o[k], ring_top_o[k + 1], ring_top_i[k + 1]),
+            (ring_bot_o[k], ring_bot_i[k], ring_bot_i[k + 1], ring_bot_o[k + 1]),
+        ):
+            bm.faces.new(quad).material_index = 1
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    cape_obj = prop_object("cape", bm, [
+        material("cape_cloth", srgb_hex_to_linear(args.cape_color)),
+        material("cape_collar", srgb_hex_to_linear(args.collar_color)),
+    ])
+    groups = {n: cape_obj.vertex_groups.new(name=n) for n in ("chest", "cape_1", "cape_2", "cape_3")}
+    for idx, wd in enumerate(v_weights):
+        for bname, w in wd.items():
+            if w > 1e-4:
+                groups[bname].add([idx], float(w), "REPLACE")
+    mod = cape_obj.modifiers.new("Armature", "ARMATURE")
+    mod.object = rig
+    cape_obj.parent = rig
 
 
 def add_stone(side, r=0.05):
@@ -643,18 +841,32 @@ def throw(side, step=2):
 def single_poses():
     """one-pose actions for side-scroller states: rising (legs tucked), falling (legs reaching down), hurt, dead."""
     new_action("air_up", 1, 1, False)
-    key(0, aim={**arms(55, 55, out=20), **legs_pose(70, -15, 60, -25)}, rot={"chest": lean(8)})
+    if args.cape:
+        key(0, aim={**arms(50, 50, out=18), **legs_pose(68, -15, 58, -25), **cape_aim(22, 32, 42, side_deg=14)},
+            rot={"chest": lean(8)})
+    else:
+        key(0, aim={**arms(55, 55, out=20), **legs_pose(70, -15, 60, -25)}, rot={"chest": lean(8)})
     new_action("air_down", 1, 1, False)
-    key(0, aim={**arms(140, 140, out=30), **legs_pose(10, 4, -8, -8)}, rot={"chest": lean(-4)})
+    if args.cape:
+        key(0, aim={**arms(125, 125, out=24), **legs_pose(10, 4, -8, -8), **cape_aim(104, 128, 146, side_deg=22)},
+            rot={"chest": lean(-4)})
+    else:
+        key(0, aim={**arms(140, 140, out=30), **legs_pose(10, 4, -8, -8)}, rot={"chest": lean(-4)})
     new_action("hurt", 1, 1, False)
     drop = max(crouch_drop(14, 2), crouch_drop(10, 10))
-    key(0, aim={**arms(35, 20, out=30), **legs_pose(14, 2, -10, -10)},
-        rot={"spine": lean(-8), "chest": lean(-18)}, loc={"hips": (0, 0.02, -drop)})
+    if args.cape:
+        key(0, aim={**arms(35, 20, out=28), **legs_pose(14, 2, -10, -10), **cape_aim(72, 96, 114, side_deg=18)},
+            rot={"spine": lean(-8), "chest": lean(-16)}, loc={"hips": (0, 0.02, -drop)})
+    else:
+        key(0, aim={**arms(35, 20, out=30), **legs_pose(14, 2, -10, -10)},
+            rot={"spine": lean(-8), "chest": lean(-18)}, loc={"hips": (0, 0.02, -drop)})
     new_action("die", 1, 1, False)
-    key(0, aim={**arms(80, 65, out=35), **legs_pose(25, 5, 12, 0)},
+    key(0, aim={**arms(80, 65, out=35), **legs_pose(25, 5, 12, 0), **cape_aim(45, 62, 75, side_deg=16)},
         rot={"root": lean(-30), "chest": lean(-10)})
 
 
+if args.cape:
+    add_cape_mesh()
 for side, add in ((args.club, add_club), (args.pickaxe, add_pickaxe), (args.stone, add_stone)):
     if side:
         add(side)

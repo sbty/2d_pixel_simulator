@@ -117,11 +117,28 @@ rig_animate.py は既定で、高さ 0.3 より上の表面の重心が足の真
 ## ゲーム用の小さいシート（固定セル）
 
 ```bash
-# キャラ: 大きく描いてから縮める。--fit のコマで大きさと位置を決め、ほかのコマのはみ出しはセル端で切る
-./blender/blender.exe -b --factory-startup -P tools/rig_animate.py -- MESH --rot=-90,0,-90 --pickaxe R --prop-scale 0.8 --out out/rigs/game_player.blend
-./blender/blender.exe -b out/rigs/game_player.blend -P tools/render_sprites.py -- --out out/sprites/game_player --yaws 90 --elev 0 --size 128 --clips idle walk air_up air_down hurt
-TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_player --frames idle:0 walk:0 walk:2 walk:4 walk:6 air_up:0 air_down:0 hurt:0     --fit idle:0 walk:0 walk:2 walk:4 walk:6 --cell 16x24 --cols 4 --out out/game/player.png --brightness 1.5 --saturation 1.3 --contrast 1.2 \n    --colors 22 --sharpen 0.4 --despeckle 0.1 --lift-dark 70
-# ゴブリンは --face（肌を暗いオリーブに・目と耳を描く）, --max-luma, --shift コマ=dx,dy（はみ出すコマをずらす）, --stamp コマ=x,y（石を描く）も使う
+# 主人公（2頭身・くすんだベージュマント＋黒服＋茶系ブーツ＋つるはし、16x24セル×12コマ、12色 Style B）
+# 元画像: out/images/game_dwarf_chibi_21.png（SDXL、武器・マントなしAポーズ）→ TripoSR（MIT）で out/triposr/game_dwarf_chibi/0/mesh.glb
+./blender/blender.exe -b --factory-startup -P tools/rig_animate.py -- out/triposr/game_dwarf_chibi/0/mesh.glb --rot=-90,0,-90 --pickaxe R --prop-scale 1.0 --cape --cape-color "#5f5b4d" --collar-color "#504c40" --out out/rigs/game_player.blend
+./blender/blender.exe -b out/rigs/game_player.blend -P tools/render_sprites.py -- --out out/sprites/game_player --yaws 80 --elev 0 --size 128 --clips idle walk air_up air_down hurt swing
+TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_player --yaw 80 \
+    --frames idle:0 walk:0 walk:2 walk:4 walk:6 air_up:0 air_down:0 hurt:0 swing:1 swing:3 swing:4 swing:6 \
+    --fit idle:0 walk:0 walk:2 walk:4 walk:6 --shift air_down:0=1,0 swing:3=-1,0 swing:4=-1,0 \
+    --cell 16x24 --cols 4 --sample crisp --alpha-cut 112 --min-luma 38 \
+    --palette tools/player_beige.hex --outline dark --outline-color "#1d1628" \
+    --brightness 1.5 --saturation 1.15 --contrast 1.25 --clean-passes 2 --despeckle 0.07 \
+    --out out/game/player.png
+
+# 近接ゴブリン（主人公と同じMedoidシャープ縮小＋階段陰影＋濃紺紫輪郭に統一、16x20セル×8コマ、13色）
+TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_goblin_melee \
+    --frames idle:0 walk:0 walk:2 walk:4 walk:6 attack:2 attack:5 die:0 \
+    --fit idle:0 walk:0 walk:2 walk:4 walk:6 --cell 16x20 --cols 4 \
+    --sample crisp --alpha-cut 118 --posterize 3 --colors 6 \
+    --face --skin "#242a1a,#364024,#4e5c31,#68783f,#84964f" \
+    --outline dark --outline-color "#1d1628" \
+    --brightness 1.5 --saturation 1.25 --contrast 1.25 --max-luma 185 \
+    --clean-passes 2 --despeckle 0.08 --out out/game/goblin_melee.png
+# 他に --stamp コマ=x,y（投石用の石を描く）や、従来互換の --sample box / --outline selective も利用可
 
 # 弾・エフェクト: 3D を使わず直接ドットで描く
 TripoSR/.venv/Scripts/python tools/draw_effects.py --out out/game
@@ -130,15 +147,14 @@ TripoSR/.venv/Scripts/python tools/draw_effects.py --out out/game
 TripoSR/.venv/Scripts/python tools/draw_terrain.py --out out/game
 ```
 
-rig_animate.py は通常のアクションに加えて 1 ポーズのアクション `air_up`（脚を縮める）, `air_down`（脚を下へ伸ばす）, `hurt`（後ろへ反る）,
-`die`（後ろへ倒れる）を作る。小道具は `--club` / `--pickaxe` / `--stone`（手は L / R、右向きで手前に見えるのは R）、大きさは `--prop-scale`。
+`rig_animate.py` は通常のアクションに加えて 1 ポーズのアクション `air_up`（脚を縮める）, `air_down`（脚を下へ伸ばす）, `hurt`（後ろへ反る）,
+`die`（後ろへ倒れる）を作る。`--cape` を付けると肩掛け＋3関節（`cape_1..3`）のマントメッシュを追加し、歩きで揺れ、`air_up` で斜め下後方へ引き、`air_down`（落下）と `swing`（振り下ろし）で後方〜斜め上へ大きく広がる。マントも武器と同様に元画像には描かせず Blender 側で付ける（3D 化で腕や脚と融合するのを防ぐため）。
+小道具は `--club` / `--pickaxe` / `--stone`（手は L / R、右向きで手前に見えるのは R）、大きさは `--prop-scale`。
 `--stone` を付けると振りの代わりに投擲 `throw`（0 構え, 1 振りかぶり, 2 リリース, 3 戻り）を作る。
-見た目の方針は [docs/ART_DIRECTION.md](docs/ART_DIRECTION.md)（Noita 寄り: 暗い洞窟、黒ベタ輪郭なし、発光・半透明のエフェクト、格子の見えない地形）。
-輪郭は既定で `--outline selective`（隣の色を暗く青紫寄りにした色付き輪郭）。比較画像は `out/game_review/`（`scene_v1_x3.png` が旧版）。
-game_sheet.py は `--frames clip:番号` の順に左上から並べ、`<out>.json` にコマ名と矩形を書く。16px 級では元の色が暗いと潰れるので
-`--brightness` などで明るくしてから減色し、輪郭は単色（`--outline dark`）にする。
+見た目の方針は [docs/ART_DIRECTION.md](docs/ART_DIRECTION.md)（Noita 寄り: 暗い洞窟、発光・半透明のエフェクト、格子の見えない地形、キャラは色面と輪郭がくっきり読める 12〜18 色ドット絵）。
+`game_sheet.py` は `--sample crisp` でアルファ輪郭のみ面積平均・色は各窓の OKLab Medoid（代表ピクセル）を取ることで縮小時の異素材色にじみを防ぐ（省略時は従来互換の `box`）。`--frames clip:番号` の順に左上から並べ、`<out>.json` にコマ名と矩形を書く。
 
-出力は `out/game/`。作例の元画像は `game_dwarf2_4.png`（プレイヤー）, `game_goblin_melee_5.png`, `game_goblin_thrower_1.png`。
+出力は `out/game/`。作例の元画像は `game_dwarf_chibi_21.png`（現行2頭身マント主人公、旧版は `game_dwarf2_4.png`）, `game_goblin_melee_5.png`, `game_goblin_thrower_1.png`。
 
 地形タイルの並び（各 8x8 タイル）: 0-15 中央, 16-23 上端, 24-31 下端, 32-39 左端, 40-47 右端,
 48-55 外角（TL TL TR TR BL BL BR BR）, 56-59 内角（TL TR BL BR）, 60-63 破損面。空気側は透明で、輪郭はタイル境界で 2px 内側に揃えてあるので
