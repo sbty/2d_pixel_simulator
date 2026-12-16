@@ -39,6 +39,8 @@ parser.add_argument("--cape", action="store_true",
                     help="attach an articulated 3-bone cloak + shoulder mantle that billows when falling")
 parser.add_argument("--cape-color", default="#b09b7c", help="base sRGB hex color for --cape cloth")
 parser.add_argument("--collar-color", default="#917e63", help="base sRGB hex color for --cape shoulder mantle")
+parser.add_argument("--merchant-pack", action="store_true",
+                    help="attach a strapped leather backpack + bedroll + glowing merchant lantern & belt pouch")
 args = parser.parse_args(argv)
 
 
@@ -517,8 +519,14 @@ def idle(n=8, step=3):
                    **cape_aim(8 + 2 * b, 12 + 3 * b, 15 + 3 * b, side_deg=6)}
         else:
             aim = arms(4 + 3 * b, 4 + 3 * b, out=12 + 2 * b)
-        key(i * step, aim=aim,
-            rot={"chest": lean(-1.5 * b)}, loc={"hips": (0, 0, -0.006 * (1 - b) / 2)})
+        if args.merchant_pack:
+            c = math.cos(2 * math.pi * i / n)
+            key(i * step, aim=aim,
+                rot={"chest": twist(2.0 * c) @ lean(-3.2 * b)},
+                loc={"hips": (0, 0, -0.018 * (1 - b) * 0.5)})
+        else:
+            key(i * step, aim=aim,
+                rot={"chest": lean(-1.5 * b)}, loc={"hips": (0, 0, -0.006 * (1 - b) / 2)})
 
 
 def walk(n=8, step=3):
@@ -865,8 +873,93 @@ def single_poses():
         rot={"root": lean(-30), "chest": lean(-10)})
 
 
+def add_merchant_props():
+    """strapped leather travel backpack + tan bedroll on the back, glowing brass lantern + coin pouch in front."""
+    import bmesh
+
+    def em_material(name, hex_col, emission=0.0):
+        mat = material(name, srgb_hex_to_linear(hex_col))
+        if emission > 0:
+            bsdf = mat.node_tree.nodes["Principled BSDF"]
+            if "Emission Color" in bsdf.inputs:
+                bsdf.inputs["Emission Color"].default_value = (*srgb_hex_to_linear(hex_col), 1.0)
+                bsdf.inputs["Emission Strength"].default_value = emission
+        return mat
+
+    def add_box(bm, center, size, mat_idx=0, rot_euler=(0.0, 0.0, 0.0)):
+        before = set(bm.faces)
+        bmesh.ops.create_cube(bm, size=1.0)
+        new_faces = [f for f in bm.faces if f not in before]
+        new_verts = list({vt for f in new_faces for vt in f.verts})
+        mat = (Matrix.Translation(center)
+               @ Euler(rot_euler).to_matrix().to_4x4()
+               @ Matrix.Diagonal((size[0], size[1], size[2], 1.0)))
+        bmesh.ops.transform(bm, matrix=mat, verts=new_verts)
+        for f in new_faces:
+            f.material_index = mat_idx
+
+    def add_cyl(bm, center, r1, r2, depth, mat_idx=0, segs=10, rot_euler=(0.0, 0.0, 0.0)):
+        before = set(bm.faces)
+        mat = Matrix.Translation(center) @ Euler(rot_euler).to_matrix().to_4x4()
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=segs, radius1=r1, radius2=r2, depth=depth, matrix=mat)
+        for f in bm.faces:
+            if f not in before:
+                f.material_index = mat_idx
+
+    def add_sphere(bm, center, scale_xyz, mat_idx=0, subdiv=2):
+        before = set(bm.faces)
+        bmesh.ops.create_icosphere(bm, subdivisions=subdiv, radius=1.0)
+        new_faces = [f for f in bm.faces if f not in before]
+        new_verts = list({vt for f in new_faces for vt in f.verts})
+        mat = Matrix.Translation(center) @ Matrix.Diagonal((*scale_xyz, 1.0))
+        bmesh.ops.transform(bm, matrix=mat, verts=new_verts)
+        for f in new_faces:
+            f.material_index = mat_idx
+
+    def parent_chest(obj):
+        view_layer.update()
+        mw = obj.matrix_world.copy()
+        obj.parent, obj.parent_type, obj.parent_bone = rig, "BONE", "chest"
+        view_layer.update()
+        obj.matrix_world = mw
+
+    torso_m = (z > 0.24) & (z < 0.62) & (np.abs(x) < 0.24)
+    m_back_y = float(np.percentile(y[torso_m], 92)) if torso_m.any() else back_y
+    m_front_y = float(np.percentile(y[torso_m], 10)) if torso_m.any() else front_y
+
+    bm_pack = bmesh.new()
+    add_sphere(bm_pack, (0.0, m_back_y + 0.12, 0.43), (0.17, 0.145, 0.185), mat_idx=0)
+    add_box(bm_pack, (0.0, m_back_y + 0.12, 0.49), (0.31, 0.25, 0.08), mat_idx=1, rot_euler=(0.12, 0, 0))
+    add_cyl(bm_pack, (0.0, m_back_y + 0.11, 0.635), 0.078, 0.078, 0.34, mat_idx=2, segs=10,
+            rot_euler=(0.0, math.radians(90), 0.0))
+    for sx in (-0.09, 0.09):
+        add_box(bm_pack, (sx, m_back_y + 0.13, 0.52), (0.04, 0.27, 0.26), mat_idx=3)
+    bmesh.ops.recalc_face_normals(bm_pack, faces=bm_pack.faces)
+    parent_chest(prop_object("merchant_pack", bm_pack, [
+        em_material("pack_leather", "#6e4023"),
+        em_material("pack_flap", "#945a33"),
+        em_material("pack_bedroll", "#cfa06b"),
+        em_material("pack_brass", "#d9a234"),
+    ]))
+
+    bm_front = bmesh.new()
+    lx, ly, lz = -0.14, m_front_y - 0.115, 0.35
+    add_cyl(bm_front, (lx, ly, lz + 0.095), 0.075, 0.025, 0.055, mat_idx=0, segs=8)
+    add_cyl(bm_front, (lx, ly, lz), 0.058, 0.048, 0.13, mat_idx=1, segs=8)
+    add_cyl(bm_front, (lx, ly, lz - 0.075), 0.055, 0.062, 0.035, mat_idx=0, segs=8)
+    add_sphere(bm_front, (-0.17, m_front_y - 0.01, 0.25), (0.055, 0.055, 0.065), mat_idx=2)
+    bmesh.ops.recalc_face_normals(bm_front, faces=bm_front.faces)
+    parent_chest(prop_object("merchant_lantern", bm_front, [
+        em_material("lantern_brass", "#6e4e1e"),
+        em_material("lantern_glow", "#fff29c", emission=1.2),
+        em_material("belt_pouch", "#d9a234"),
+    ]))
+
+
 if args.cape:
     add_cape_mesh()
+if args.merchant_pack:
+    add_merchant_props()
 for side, add in ((args.club, add_club), (args.pickaxe, add_pickaxe), (args.stone, add_stone)):
     if side:
         add(side)
