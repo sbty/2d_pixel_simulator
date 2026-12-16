@@ -138,6 +138,20 @@ TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_goblin_melee \
     --outline dark --outline-color "#1d1628" \
     --brightness 1.5 --saturation 1.25 --contrast 1.25 --max-luma 185 \
     --clean-passes 2 --despeckle 0.08 --out out/game/goblin_melee.png
+
+# 商人（2頭身・深青緑フード＋背負い袋＆寝袋ロール＋手持ちランタン、16x24セル×待機4コマ、13色）
+# 元画像: out/images/game_merchant_11.png（SDXL）→ TripoSR（MIT）で out/triposr/game_merchant/0/mesh.glb
+./blender/blender.exe -b --factory-startup -P tools/rig_animate.py -- out/triposr/game_merchant/0/mesh.glb --rot=-90,0,-90 --merchant-pack --out out/rigs/game_merchant.blend
+./blender/blender.exe -b out/rigs/game_merchant.blend -P tools/render_sprites.py -- --out out/sprites/game_merchant --yaws 80 --elev 0 --size 128 --clips idle
+TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_merchant --yaw 80 \
+    --frames idle:0 idle:2 idle:4 idle:6 --fit idle:0 idle:2 idle:4 idle:6 \
+    --cell 16x24 --cols 4 --sample crisp --alpha-cut 112 --min-luma 38 \
+    --palette tools/merchant_teal.hex --outline dark --outline-color "#1d1628" \
+    --brightness 1.45 --saturation 1.15 --contrast 1.25 --clean-passes 2 --despeckle 0.06 \
+    --out out/game/merchant.png
+
+# 銃オーバーレイ（16x8px、右向き水平構え、グリップ回転原点 (5, 4)、表示倍率2倍=32x16px、9色）: 3Dを使わず直接ドットで描く
+TripoSR/.venv/Scripts/python tools/draw_weapons.py --out out/game
 # 他に --stamp コマ=x,y（投石用の石を描く）や、従来互換の --sample box / --outline selective も利用可
 
 # 弾・エフェクト: 3D を使わず直接ドットで描く
@@ -148,13 +162,13 @@ TripoSR/.venv/Scripts/python tools/draw_terrain.py --out out/game
 ```
 
 `rig_animate.py` は通常のアクションに加えて 1 ポーズのアクション `air_up`（脚を縮める）, `air_down`（脚を下へ伸ばす）, `hurt`（後ろへ反る）,
-`die`（後ろへ倒れる）を作る。`--cape` を付けると肩掛け＋3関節（`cape_1..3`）のマントメッシュを追加し、歩きで揺れ、`air_up` で斜め下後方へ引き、`air_down`（落下）と `swing`（振り下ろし）で後方〜斜め上へ大きく広がる。マントも武器と同様に元画像には描かせず Blender 側で付ける（3D 化で腕や脚と融合するのを防ぐため）。
+`die`（後ろへ倒れる）を作る。`--cape` を付けると肩掛け＋3関節（`cape_1..3`）のマントメッシュを追加し、歩きで揺れ、`air_up` で斜め下後方へ引き、`air_down`（落下）と `swing`（振り下ろし）で後方〜斜め上へ大きく広がる。`--merchant-pack` を付けると背中の革背負い袋＆寝袋ロールと前手の発光ランタン・腰の金貨袋を付与する。マントや大きな荷物も武器と同様に元画像には描かせず Blender 側で付ける（3D 化で腕や脚と融合するのを防ぐため）。
 小道具は `--club` / `--pickaxe` / `--stone`（手は L / R、右向きで手前に見えるのは R）、大きさは `--prop-scale`。
 `--stone` を付けると振りの代わりに投擲 `throw`（0 構え, 1 振りかぶり, 2 リリース, 3 戻り）を作る。
 見た目の方針は [docs/ART_DIRECTION.md](docs/ART_DIRECTION.md)（Noita 寄り: 暗い洞窟、発光・半透明のエフェクト、格子の見えない地形、キャラは色面と輪郭がくっきり読める 12〜18 色ドット絵）。
 `game_sheet.py` は `--sample crisp` でアルファ輪郭のみ面積平均・色は各窓の OKLab Medoid（代表ピクセル）を取ることで縮小時の異素材色にじみを防ぐ（省略時は従来互換の `box`）。`--frames clip:番号` の順に左上から並べ、`<out>.json` にコマ名と矩形を書く。
 
-出力は `out/game/`。作例の元画像は `game_dwarf_chibi_21.png`（現行2頭身マント主人公、旧版は `game_dwarf2_4.png`）, `game_goblin_melee_5.png`, `game_goblin_thrower_1.png`。
+出力は `out/game/`。作例の元画像は `game_dwarf_chibi_21.png`（現行2頭身マント主人公、旧版は `game_dwarf2_4.png`）, `game_merchant_11.png`（2頭身深青緑フード商人）, `game_goblin_melee_5.png`, `game_goblin_thrower_1.png`。
 
 地形タイルの並び（各 8x8 タイル）: 0-15 中央, 16-23 上端, 24-31 下端, 32-39 左端, 40-47 右端,
 48-55 外角（TL TL TR TR BL BL BR BR）, 56-59 内角（TL TR BL BR）, 60-63 破損面。空気側は透明で、輪郭はタイル境界で 2px 内側に揃えてあるので

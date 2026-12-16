@@ -21,11 +21,13 @@
 | `tools/hunyuan_shape.py` | Hunyuan3D-2miniで色なし形状メッシュを生成 |
 | `tools/inspect_mesh.py` | メッシュ統計と正面・側面プレビュー画像を出す |
 | `tools/make_dwarf.py` | 基本図形のTポーズ検証用ドワーフを生成 |
-| `tools/rig_animate.py` | 人型メッシュの自動リグ（`--cape` で3関節マント付与可）と、待機・歩き・ジャンプ・振り等のアクション生成 |
+| `tools/rig_animate.py` | 人型メッシュの自動リグ（`--cape` で3関節マント、`--merchant-pack` で商人用背負い袋＆ランタン付与可）とアクション生成 |
 | `tools/render_sprites.py` | メッシュ／リグ済み `.blend` を複数方向の低解像度スプライトとしてレンダリング |
 | `tools/pixelize.py` | レンダリング結果を減色・輪郭処理してスプライトシート化 |
 | `tools/game_sheet.py` | 選んだコマを小さい固定セルへ詰めるゲーム用シート生成（`--sample crisp` でMedoidシャープ縮小可） |
 | `tools/player_beige.hex` | ゲーム用主人公シート `player.png` 用の11色固定パレット（濃紺紫輪郭 `#1d1628` と合わせて計12色） |
+| `tools/merchant_teal.hex` | ゲーム用商人シート `merchant.png` 用の固定パレット（濃紺紫輪郭 `#1d1628` と合わせて計13色） |
+| `tools/draw_weapons.py` | 銃オーバーレイ `shotgun.png`（16×8px、原点 `(5, 4)`）を直接ドット絵で描く |
 | `tools/draw_effects.py` | 弾・エフェクトを3Dを使わず直接ドット絵で描く |
 | `tools/draw_terrain.py` | 地形タイル・液体アニメーション・地形破片を手続き生成 |
 | `tools/pixel_ops.py` | `pixelize.py` と `game_sheet.py` が共有するパレット・整理・輪郭処理。単体CLIではない |
@@ -36,7 +38,7 @@
 
 | 用途 | Python | 備考 |
 |---|---|---|
-| TripoSR本体、`pixelize.py`、`game_sheet.py`、`draw_effects.py`、`draw_terrain.py` | `TripoSR/.venv/Scripts/python` | torch 2.5.1+cu124 |
+| TripoSR本体、`pixelize.py`、`game_sheet.py`、`draw_weapons.py`、`draw_effects.py`、`draw_terrain.py` | `TripoSR/.venv/Scripts/python` | torch 2.5.1+cu124 |
 | `hunyuan_shape.py`、`inspect_mesh.py`、`gen_image.py` | `Hunyuan3D-2/.venv/Scripts/python` | torch 2.7.1+cu126 |
 | `make_dwarf.py`、`rig_animate.py`、`render_sprites.py` | `./blender/blender.exe -b ... -P tools/<script>.py -- ...` | Blender内蔵Pythonで実行 |
 
@@ -92,11 +94,16 @@ TripoSR/.venv/Scripts/python tools/pixelize.py out/sprites/hy_chair --colors 12
 TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_player --yaw 80 --frames idle:0 walk:0 walk:2 walk:4 walk:6 air_up:0 air_down:0 hurt:0 swing:1 swing:3 swing:4 swing:6 --fit idle:0 walk:0 walk:2 walk:4 walk:6 --shift air_down:0=1,0 swing:3=-1,0 swing:4=-1,0 --cell 16x24 --cols 4 --sample crisp --alpha-cut 112 --min-luma 38 --palette tools/player_beige.hex --outline dark --outline-color "#1d1628" --brightness 1.5 --saturation 1.15 --contrast 1.25 --clean-passes 2 --despeckle 0.07 --out out/game/player.png
 
 TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_goblin_melee --frames idle:0 walk:0 walk:2 walk:4 walk:6 attack:2 attack:5 die:0 --fit idle:0 walk:0 walk:2 walk:4 walk:6 --cell 16x20 --cols 4 --sample crisp --alpha-cut 118 --posterize 3 --colors 6 --face --skin "#242a1a,#364024,#4e5c31,#68783f,#84964f" --outline dark --outline-color "#1d1628" --brightness 1.5 --saturation 1.25 --contrast 1.25 --max-luma 185 --clean-passes 2 --despeckle 0.08 --out out/game/goblin_melee.png
+
+./blender/blender.exe -b --factory-startup -P tools/rig_animate.py -- out/triposr/game_merchant/0/mesh.glb --rot=-90,0,-90 --merchant-pack --out out/rigs/game_merchant.blend
+./blender/blender.exe -b out/rigs/game_merchant.blend -P tools/render_sprites.py -- --out out/sprites/game_merchant --yaws 80 --elev 0 --size 128 --clips idle
+TripoSR/.venv/Scripts/python tools/game_sheet.py out/sprites/game_merchant --yaw 80 --frames idle:0 idle:2 idle:4 idle:6 --fit idle:0 idle:2 idle:4 idle:6 --cell 16x24 --cols 4 --sample crisp --alpha-cut 112 --min-luma 38 --palette tools/merchant_teal.hex --outline dark --outline-color "#1d1628" --brightness 1.45 --saturation 1.15 --contrast 1.25 --clean-passes 2 --despeckle 0.06 --out out/game/merchant.png
 ```
 
-弾・エフェクトと地形は直接描く。
+銃オーバーレイ・弾・エフェクトと地形は直接描く。
 
 ```bash
+TripoSR/.venv/Scripts/python tools/draw_weapons.py --out out/game
 TripoSR/.venv/Scripts/python tools/draw_effects.py --out out/game
 TripoSR/.venv/Scripts/python tools/draw_terrain.py --out out/game
 ```
@@ -125,7 +132,9 @@ TripoSR/.venv/Scripts/python tools/draw_terrain.py --out out/game
 
 - 出力先は `out/game/`。決定版だけをゲーム側 `src/assets/game/` へコピーする。
 - プレイヤーシート `player.png` は16×24セル、4列×3行（64×72px、足裏22行目）。現行コマ順は `0 待機、1〜4 歩き、5 上昇、6 落下、7 被弾、8〜11 攻撃`（`swing:1, 3, 4, 6`）。コマ順を変える場合はゲーム側 `src/render.ts` の `playerFrame` と両 `AGENTS.md` も同時更新する。
+- 商人シート `merchant.png` は16×24セル、4列×1行（64×24px、足裏22行目）。現行コマ順は `0〜3 待機ループ`（`idle:0, 2, 4, 6`）。
 - 近接ゴブリンシート `goblin_melee.png` は16×20セル、4列×2行（64×40px、足裏18行目）。現行コマ順は `0 待機、1〜4 歩き、5〜6 攻撃、7 被弾（die:0）`。
+- 銃オーバーレイ `shotgun.png` は実寸16×8px（右向き水平構え、グリップ回転原点 `(5, 4)`、ゲーム側の表示倍率 `characterScale` と同じ2倍 = 32×16px）。
 - `game_sheet.py` は `--frames` の順に左上から並べ、同じ名前の `.json` にコマ名と矩形を書く。`--fit` のコマで大きさと位置を決めるため、`--fit` を変えると既存コマの縮尺や足元位置まで変わる可能性がある。変更前後で比較すること。
 - 16px級キャラでは異素材平均縮小によるにじみを避けるため `--sample crisp`（アルファは面積平均、色はOKLab Medoid）と限定パレット（12〜18色程度）＋濃紺紫輪郭（`--outline dark --outline-color "#1d1628"`）または引き締めた色付き輪郭（`--outline selective`）を使う。省略時は従来互換（`--sample box`、`--outline selective`）。
 - 地形タイルは各16×16、シートは8×8タイル。並びは `0-15 中央、16-23 上端、24-31 下端、32-39 左端、40-47 右端、48-55 外角、56-59 内角、60-63 破損面`。空気側は透明で、輪郭はタイル境界で2px内側に揃う。
